@@ -1,0 +1,51 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  STUDENT
+  TEACHER
+  ADMIN
+}
+
+enum Level {
+  PRINCIPIANTE
+  INTERMEDIO
+  AVANZADO
+}
+
+model User {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String   @unique
+  password  String
+  role      Role     @default(STUDENT)
+  level     Level    @default(PRINCIPIANTE)
+  createdAt DateTime @default(now())
+}
+
+model Lesson {
+  id        Int      @id @default(autoincrement())
+  titulo    String
+  nivel     Level    @default(PRINCIPIANTE)
+  categoria String   @default("APERTURA")
+  contenido String
+  fen       String   @default("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+  jugadas   String[]
+  createdAt DateTime @default(now())
+}
+
+model Exercise {
+  id          Int      @id @default(autoincrement())
+  titulo      String
+  nivel       Level
+  fen         String
+  solucionUci String[]
+  pista       String?
+  createdAt   DateTime @default(now())
+}
