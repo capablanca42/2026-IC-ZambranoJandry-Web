@@ -1,356 +1,520 @@
-import { useState, type FormEvent } from 'react';
-import { Chess } from 'chess.js';
-import { Chessboard } from 'react-chessboard';
+import { useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { api } from './services/api';
+import type { Exercise, Lesson, User } from './services/api';
+import { ChessBoard } from './components/ChessBoard';
 
-type Role = 'STUDENT' | 'TEACHER' | 'ADMIN';
+type TabKey = 'dashboard' | 'lessons' | 'exercises' | 'manage';
 
-interface UserSession {
-  name: string;
-  email: string;
-  role: Role;
-  token: string;
-}
-
-const API_URL = 'http://localhost:3000/api/v1/auth';
-
-export default function App() {
-  const [user, setUser] = useState<UserSession | null>(null);
+export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [activeTab, setActiveTab] = useState<TabKey>('lessons');
   const [isRegister, setIsRegister] = useState(false);
-
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [role, setRole] = useState<Role>('STUDENT');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [email, setEmail] = useState('jandry@pucese.edu.ec');
+  const [password, setPassword] = useState('Password123');
+  const [role, setRole] = useState<'STUDENT' | 'TEACHER' | 'ADMIN'>('STUDENT');
 
-  const [game, setGame] = useState(() => new Chess());
-  const [tutorFeedback, setTutorFeedback] = useState(
-    'Mueve una pieza blanca para iniciar la práctica de apertura. El tutor evaluará tu desarrollo.'
-  );
+  const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [exercises, setExercises] = useState<Exercise[]>([]);
+  const [selectedLessonId, setSelectedLessonId] = useState<number | null>(null);
+  const [nivelFilter, setNivelFilter] = useState<string>('TODAS');
+
+  const [titulo, setTitulo] = useState('');
+  const [nivel, setNivel] = useState<'PRINCIPIANTE' | 'INTERMEDIO' | 'AVANZADO'>('PRINCIPIANTE');
+  const [categoria, setCategoria] = useState('APERTURA');
+  const [contenido, setContenido] = useState('');
+  const [jugadasText, setJugadasText] = useState('');
+
+  const [moveInputs, setMoveInputs] = useState<Record<number, string>>({});
+  const [exerciseFeedback, setExerciseFeedback] = useState<Record<number, { ok: boolean; text: string }>>({});
+  const [solvedIds, setSolvedIds] = useState<number[]>([]);
+  const [error, setError] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const loadChessData = async () => {
+    try {
+      const [lessonsData, exercisesData] = await Promise.all([
+        api.getLessons(),
+        api.getExercises(),
+      ]);
+      setLessons(lessonsData);
+      setExercises(exercisesData);
+      if (lessonsData.length > 0) {
+        setSelectedLessonId((prev) => prev ?? lessonsData[0].id);
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error al cargar datos');
+    }
+  };
+
+  useEffect(() => {
+    const token = localStorage.getItem('chessmind_token');
+    if (!token) return;
+
+    api
+      .getProfile()
+      .then((profile: User) => {
+        setUser(profile);
+        loadChessData();
+      })
+      .catch(() => {
+        localStorage.removeItem('chessmind_token');
+      });
+  }, []);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setErrorMsg('');
-    setLoading(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      if (isRegister) {
+        await api.register(name, email, password, role);
+        setStatusMsg('Cuenta creada. Iniciando sesión...');
+      }
+      const res = await api.login(email, password);
+      localStorage.setItem('chessmind_token', res.token);
+      setUser(res.user);
+      await loadChessData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error de autenticación');
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('chessmind_token');
+    setUser(null);
+    setLessons([]);
+    setExercises([]);
+    setSelectedLessonId(null);
+  };
+
+  const handleCreateLesson = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setStatusMsg('');
+    try {
+      const jugadas = jugadasText
+        .split(',')
+        .map((j) => j.trim())
+        .filter(Boolean);
+      const created = await api.createLesson({ titulo, nivel, categoria, contenido, jugadas });
+      setTitulo('');
+      setContenido('');
+      setJugadasText('');
+      setStatusMsg('Lección guardada correctamente en PostgreSQL.');
+      await loadChessData();
+      setSelectedLessonId(created.lesson.id);
+      setActiveTab('lessons');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error al guardar lección');
+    }
+  };
+
+  const handleVerifyExercise = async (id: number, customMoves?: string[]) => {
+    const raw = moveInputs[id] || '';
+    const moves =
+      customMoves ??
+      raw
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean);
+    if (moves.length === 0) return;
 
     try {
-      const endpoint = isRegister ? `${API_URL}/register` : `${API_URL}/login`;
-      const body = isRegister ? { name, email, password, role } : { email, password };
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.mensaje || data.error?.message || 'Error de autenticación');
-      }
-
-      if (isRegister) {
-        setIsRegister(false);
-        setErrorMsg('Registro exitoso. Ahora inicia sesión con tus credenciales.');
-      } else {
-        setUser({
-          name: data.user?.name || 'Jandry Zambrano',
-          email: data.user?.email || email,
-          role: data.user?.role || 'STUDENT',
-          token: data.token,
-        });
+      const res = await api.verifyExercise(id, moves);
+      setExerciseFeedback((prev) => ({
+        ...prev,
+        [id]: {
+          ok: res.correct,
+          text: res.pista ? `${res.message} — Pista: ${res.pista}` : res.message,
+        },
+      }));
+      if (res.correct && !solvedIds.includes(id)) {
+        setSolvedIds((prev) => [...prev, id]);
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'No se pudo conectar con el servidor';
-      setErrorMsg(message);
-    } finally {
-      setLoading(false);
+      setExerciseFeedback((prev) => ({
+        ...prev,
+        [id]: {
+          ok: false,
+          text: err instanceof Error ? err.message : 'Error al validar ejercicio',
+        },
+      }));
     }
-  };
-
-  const enterDemoMode = (demoRole: Role) => {
-    setUser({
-      name: 'Jandry Zambrano',
-      email: 'jandry@pucese.edu.ec',
-      role: demoRole,
-      token: 'demo-jwt-token',
-    });
-  };
-
-  const onDrop = (sourceSquare: string, targetSquare: string): boolean => {
-    try {
-      const gameCopy = new Chess(game.fen());
-      const move = gameCopy.move({
-        from: sourceSquare,
-        to: targetSquare,
-        promotion: 'q',
-      });
-
-      if (!move) return false;
-      setGame(gameCopy);
-
-      if (gameCopy.isCheckmate()) {
-        setTutorFeedback('¡Jaque mate! Excelente remate táctico.');
-      } else if (gameCopy.inCheck()) {
-        setTutorFeedback(`Jugada ${move.san}: ¡Jaque al rey rival!`);
-      } else if (['e4', 'd4', 'Nf3', 'Nc3', 'Bc4', 'Bb5'].includes(move.san)) {
-        setTutorFeedback(`Buena jugada teórica (${move.san}): controlas el centro y desarrollas piezas.`);
-      } else {
-        setTutorFeedback(`Movimiento registrado: ${move.san}. Mantén activa la coordinación de tus piezas.`);
-      }
-
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const resetBoard = () => {
-    setGame(new Chess());
-    setTutorFeedback('Tablero reiniciado. Listo para practicar una nueva línea.');
   };
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-          <div className="mb-6 text-center">
-            <span className="inline-block px-3 py-1 text-xs font-semibold tracking-wider uppercase bg-emerald-500/10 text-emerald-400 rounded-full border border-emerald-500/20">
-              Sistema Tutor Inteligente
-            </span>
-            <h1 className="text-2xl font-bold mt-3 text-white">CHESSMIND AI</h1>
-            <p className="text-sm text-slate-400 mt-1">
-              {isRegister ? 'Crear nueva cuenta en la plataforma' : 'Inicia sesión para continuar tu entrenamiento'}
-            </p>
-          </div>
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+        <div className="card" style={{ width: '100%', maxWidth: 420 }}>
+          <h1 className="brand-title" style={{ fontSize: '1.75rem' }}>CHESSMIND AI</h1>
+          <p style={{ color: 'var(--text-secondary)', marginTop: 4, marginBottom: 20 }}>
+            Plataforma Adaptativa de Enseñanza de Ajedrez · PUCESE
+          </p>
 
-          {errorMsg && (
-            <div className="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
-              {errorMsg}
+          {error && (
+            <div style={{ background: 'rgba(239,68,68,0.15)', color: '#fca5a5', padding: 10, borderRadius: 8, marginBottom: 14 }}>
+              {error}
+            </div>
+          )}
+          {statusMsg && (
+            <div style={{ background: 'rgba(16,185,129,0.15)', color: '#6ee7b7', padding: 10, borderRadius: 8, marginBottom: 14 }}>
+              {statusMsg}
             </div>
           )}
 
-          <form onSubmit={handleAuthSubmit} className="space-y-4">
+          <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {isRegister && (
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Nombre completo</label>
+              <>
                 <input
+                  className="form-input"
                   type="text"
-                  required
+                  placeholder="Nombre completo"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Ej. Jandry Zambrano"
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+                  required
                 />
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Correo electrónico</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="usuario@pucese.edu.ec"
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Contraseña</label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            {isRegister && (
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Rol asignado (RBAC)</label>
                 <select
+                  className="form-input"
                   value={role}
-                  onChange={(e) => setRole(e.target.value as Role)}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+                  onChange={(e) => setRole(e.target.value as 'STUDENT' | 'TEACHER' | 'ADMIN')}
                 >
-                  <option value="STUDENT">Estudiante (STUDENT)</option>
-                  <option value="TEACHER">Docente (TEACHER)</option>
-                  <option value="ADMIN">Administrador (ADMIN)</option>
+                  <option value="STUDENT">Estudiante</option>
+                  <option value="TEACHER">Docente</option>
+                  <option value="ADMIN">Administrador</option>
                 </select>
-              </div>
+              </>
             )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg text-sm transition cursor-pointer"
-            >
-              {loading ? 'Procesando...' : isRegister ? 'Registrar usuario' : 'Ingresar al sistema'}
+            <input
+              className="form-input"
+              type="email"
+              placeholder="Correo institucional"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+            <input
+              className="form-input"
+              type="password"
+              placeholder="Contraseña"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+            <button type="submit" className="btn-primary" style={{ marginTop: 4 }}>
+              {isRegister ? 'Crear cuenta' : 'Ingresar al sistema'}
             </button>
           </form>
 
-          <div className="mt-4 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setIsRegister(!isRegister);
-                setErrorMsg('');
-              }}
-              className="text-xs text-sky-400 hover:underline cursor-pointer"
-            >
-              {isRegister ? '¿Ya tienes cuenta? Inicia sesión' : '¿No tienes cuenta? Regístrate aquí'}
-            </button>
-          </div>
-
-          <div className="mt-6 pt-5 border-t border-slate-800">
-            <p className="text-[11px] text-center text-slate-500 mb-2">
-              Vista previa rápida de interfaz por rol (RBAC):
-            </p>
-            <div className="grid grid-cols-3 gap-2">
-              {(['STUDENT', 'TEACHER', 'ADMIN'] as Role[]).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => enterDemoMode(r)}
-                  className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium transition cursor-pointer"
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setIsRegister(!isRegister)}
+            style={{ marginTop: 16, background: 'none', border: 'none', color: '#93c5fd', cursor: 'pointer', textDecoration: 'underline' }}
+          >
+            {isRegister ? '¿Ya tienes cuenta? Inicia sesión' : '¿No tienes cuenta? Regístrate aquí'}
+          </button>
         </div>
       </div>
     );
   }
 
+  const filteredLessons =
+    nivelFilter === 'TODAS' ? lessons : lessons.filter((l) => l.nivel === nivelFilter);
+  const currentLesson =
+    filteredLessons.find((l) => l.id === selectedLessonId) || filteredLessons[0] || null;
+  const canManage = user.role === 'TEACHER' || user.role === 'ADMIN';
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center font-bold text-lg">
-            ♞
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div>
+          <div className="brand-box">
+            <h1 className="brand-title">CHESSMIND AI</h1>
+            <span className="brand-subtitle">Academia Adaptativa de Ajedrez</span>
           </div>
-          <div>
-            <h1 className="font-bold text-base text-white leading-tight">CHESSMIND AI</h1>
-            <p className="text-xs text-slate-400">Plataforma Adaptativa de Enseñanza de Ajedrez</p>
-          </div>
+
+          <nav className="nav-list">
+            <button
+              type="button"
+              className={`nav-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
+              onClick={() => setActiveTab('dashboard')}
+            >
+              Panel General
+            </button>
+            <button
+              type="button"
+              className={`nav-btn ${activeTab === 'lessons' ? 'active' : ''}`}
+              onClick={() => setActiveTab('lessons')}
+            >
+              Lecciones y Tablero ({lessons.length})
+            </button>
+            <button
+              type="button"
+              className={`nav-btn ${activeTab === 'exercises' ? 'active' : ''}`}
+              onClick={() => setActiveTab('exercises')}
+            >
+              Ejercicios Tácticos ({exercises.length})
+            </button>
+            {canManage && (
+              <button
+                type="button"
+                className={`nav-btn ${activeTab === 'manage' ? 'active' : ''}`}
+                onClick={() => setActiveTab('manage')}
+              >
+                + Crear Contenido
+              </button>
+            )}
+          </nav>
         </div>
 
-        <div className="flex items-center gap-4">
-          <div className="text-right">
-            <p className="text-sm font-medium text-white">{user.name}</p>
-            <span className="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 font-semibold">
-              Rol: {user.role}
-            </span>
+        <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 16 }}>
+          <div style={{ fontSize: '0.88rem', fontWeight: 700 }}>{user.name}</div>
+          <div style={{ fontSize: '0.76rem', color: 'var(--accent-primary)', marginBottom: 12 }}>
+            Rol: {user.role}
           </div>
-          <button
-            onClick={() => setUser(null)}
-            className="px-3 py-1.5 bg-slate-800 hover:bg-rose-600/80 text-xs font-medium rounded-lg transition cursor-pointer"
-          >
+          <button type="button" className="btn-danger" style={{ width: '100%' }} onClick={handleLogout}>
             Cerrar sesión
           </button>
         </div>
-      </header>
+      </aside>
 
-      <main className="max-w-6xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-5">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="font-semibold text-white">Tablero de Entrenamiento Interactivo</h2>
-              <p className="text-xs text-slate-400">Arrastra las piezas para validar movimientos legales (chess.js)</p>
-            </div>
-            <button
-              onClick={resetBoard}
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs rounded-lg font-medium transition cursor-pointer"
-            >
-              Reiniciar posición
-            </button>
+      <main className="main-content">
+        <header className="topbar">
+          <div>
+            <h2 style={{ margin: 0 }}>
+              {activeTab === 'dashboard' && 'Resumen de Rendimiento y Motor Adaptativo'}
+              {activeTab === 'lessons' && 'Aula Interactiva de Aperturas y Estrategia'}
+              {activeTab === 'exercises' && 'Entrenamiento Táctico en Tablero'}
+              {activeTab === 'manage' && 'Gestión Curricular (PostgreSQL)'}
+            </h2>
+            <small style={{ color: 'var(--text-secondary)' }}>
+              Conectado a PostgreSQL · Usuario activo: {user.email}
+            </small>
           </div>
+          <span className="badge badge-green">Estado: En línea</span>
+        </header>
 
-          <div className="max-w-[460px] mx-auto rounded-lg overflow-hidden shadow-lg">
-            <Chessboard
-              options={{
-                position: game.fen(),
-                onPieceDrop: ({ sourceSquare, targetSquare }) =>
-                  targetSquare ? onDrop(sourceSquare, targetSquare) : false,
-              }}
-            />
+        {error && (
+          <div style={{ background: 'rgba(239,68,68,0.15)', color: '#fca5a5', padding: 12, borderRadius: 8, marginBottom: 16 }}>
+            {error}
           </div>
-
-          <div className="mt-4 p-3 bg-slate-950 rounded-lg border border-slate-800 text-xs text-slate-400 break-all">
-            <span className="text-slate-200 font-semibold">FEN actual:</span> {game.fen()}
+        )}
+        {statusMsg && (
+          <div style={{ background: 'rgba(16,185,129,0.15)', color: '#6ee7b7', padding: 12, borderRadius: 8, marginBottom: 16 }}>
+            {statusMsg}
           </div>
-        </div>
+        )}
 
-        <div className="lg:col-span-5 space-y-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              Módulo Tutor IA Adaptativo
-            </span>
-            <p className="mt-2 text-sm text-slate-200 leading-relaxed bg-slate-950 p-4 rounded-xl border border-slate-800">
-              {tutorFeedback}
-            </p>
-            <div className="mt-3">
-              <p className="text-xs font-medium text-slate-400 mb-1">Historial de jugadas (SAN):</p>
-              <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800 text-xs text-sky-300 min-h-[38px]">
-                {game.history().length > 0 ? game.history().join('  •  ') : 'Sin jugadas registradas aún'}
+        {activeTab === 'dashboard' && (
+          <>
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-label">Lecciones Disponibles</div>
+                <div className="kpi-value">{lessons.length}</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Ejercicios Tácticos</div>
+                <div className="kpi-value">{exercises.length}</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Tácticas Resueltas</div>
+                <div className="kpi-value" style={{ color: 'var(--accent-primary)' }}>
+                  {solvedIds.length}
+                </div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Nivel Recomendado</div>
+                <div className="kpi-value" style={{ fontSize: '1.3rem', color: '#93c5fd' }}>
+                  {solvedIds.length >= 3 ? 'INTERMEDIO' : 'PRINCIPIANTE'}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h3 className="font-semibold text-white text-sm mb-3">
-              {user.role === 'STUDENT' && 'Tu Ruta Curricular (Nivel: PRINCIPIANTE)'}
-              {user.role === 'TEACHER' && 'Panel de Supervisión Docente'}
-              {user.role === 'ADMIN' && 'Consola de Administración del Sistema'}
-            </h3>
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>Ruta de Aprendizaje Sugerida</h3>
+              <p style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                El motor adaptativo evalúa tus resultados en ejercicios tácticos y ajusta el repertorio recomendado.
+                Selecciona <strong>Lecciones y Tablero</strong> en el menú lateral para reproducir las variantes paso a paso.
+              </p>
+              <button type="button" className="btn-primary" onClick={() => setActiveTab('lessons')}>
+                Ir al tablero de estudio
+              </button>
+            </div>
+          </>
+        )}
 
-            {user.role === 'STUDENT' && (
-              <ul className="space-y-2 text-xs text-slate-300">
-                <li className="p-3 rounded-lg bg-slate-950 border border-emerald-500/30 flex justify-between">
-                  <span>1. Principios de Apertura y Centro</span>
-                  <span className="text-emerald-400 font-semibold">Activo</span>
-                </li>
-                <li className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex justify-between">
-                  <span>2. Evaluación Diagnóstica Inicial</span>
-                  <span className="text-amber-400">Pendiente</span>
-                </li>
-                <li className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex justify-between">
-                  <span>3. Retos Tácticos Nivel 1</span>
-                  <span className="text-slate-500">Bloqueado</span>
-                </li>
-              </ul>
-            )}
+        {activeTab === 'lessons' && (
+          <>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 18, flexWrap: 'wrap' }}>
+              {['TODAS', 'PRINCIPIANTE', 'INTERMEDIO', 'AVANZADO'].map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  className={nivelFilter === lvl ? 'btn-primary' : 'btn-secondary'}
+                  onClick={() => setNivelFilter(lvl)}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
 
-            {user.role === 'TEACHER' && (
-              <div className="space-y-2 text-xs text-slate-300">
-                <p className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                  Estudiantes activos en cohorte: <strong className="text-white">18</strong>
-                </p>
-                <p className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                  ACPL promedio del grupo: <strong className="text-emerald-400">42.5 cp</strong>
+            <div className="split-layout">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {filteredLessons.map((lesson) => (
+                  <div
+                    key={lesson.id}
+                    onClick={() => setSelectedLessonId(lesson.id)}
+                    className={`lesson-item ${currentLesson?.id === lesson.id ? 'selected' : ''}`}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <strong>{lesson.titulo}</strong>
+                      <span className="badge">{lesson.nivel}</span>
+                    </div>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      {lesson.categoria} · {lesson.jugadas.length} jugadas
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {currentLesson ? (
+                <div className="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 24 }}>
+                  <ChessBoard fen={currentLesson.fen} moves={currentLesson.jugadas} />
+
+                  <div>
+                    <span className="badge badge-green" style={{ marginBottom: 10 }}>
+                      {currentLesson.nivel} · {currentLesson.categoria}
+                    </span>
+                    <h3 style={{ margin: '6px 0 12px', fontSize: '1.4rem' }}>{currentLesson.titulo}</h3>
+                    <p style={{ color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                      {currentLesson.contenido}
+                    </p>
+                    <div style={{ marginTop: 18, padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', fontSize: '0.85rem' }}>
+                      <strong>Instrucción:</strong> Usa los botones <em>Siguiente &gt;</em> o haz clic sobre cada jugada debajo del tablero para visualizar el desarrollo de las piezas.
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="card">No hay lecciones registradas para este filtro.</div>
+              )}
+            </div>
+          </>
+        )}
+
+        {activeTab === 'exercises' && (
+          <div style={{ display: 'grid', gap: 20 }}>
+            {exercises.length === 0 ? (
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>Sin ejercicios tácticos registrados</h3>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  Aún no hay problemas tácticos cargados en PostgreSQL. En el siguiente paso añadiremos el formulario y ejemplos iniciales.
                 </p>
               </div>
-            )}
-
-            {user.role === 'ADMIN' && (
-              <div className="space-y-2 text-xs text-slate-300">
-                <p className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                  Estado API REST: <strong className="text-emerald-400">/api/v1/auth operativo</strong>
-                </p>
-                <p className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                  Control RBAC activo: <strong className="text-sky-400">STUDENT / TEACHER / ADMIN</strong>
-                </p>
-              </div>
+            ) : (
+              exercises.map((ex) => (
+                <div key={ex.id} className="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 24 }}>
+                  <ChessBoard
+                    fen={ex.fen}
+                    interactive
+                    onMove={(uci) => {
+                      setMoveInputs((prev) => ({ ...prev, [ex.id]: uci }));
+                      handleVerifyExercise(ex.id, [uci]);
+                    }}
+                  />
+                  <div>
+                    <span className="badge">{ex.nivel}</span>
+                    <h3 style={{ margin: '8px 0' }}>{ex.titulo}</h3>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+                      Haz clic en una pieza del tablero y luego en su casilla de destino para resolver la táctica.
+                    </p>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                      <input
+                        className="form-input"
+                        type="text"
+                        placeholder="O escribe jugada UCI (ej. e2e4)"
+                        value={moveInputs[ex.id] || ''}
+                        onChange={(e) => setMoveInputs({ ...moveInputs, [ex.id]: e.target.value })}
+                      />
+                      <button type="button" className="btn-primary" onClick={() => handleVerifyExercise(ex.id)}>
+                        Verificar
+                      </button>
+                    </div>
+                    {exerciseFeedback[ex.id] && (
+                      <div
+                        style={{
+                          marginTop: 12,
+                          padding: 10,
+                          borderRadius: 8,
+                          background: exerciseFeedback[ex.id].ok ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)',
+                          color: exerciseFeedback[ex.id].ok ? '#6ee7b7' : '#fca5a5',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {exerciseFeedback[ex.id].text}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))
             )}
           </div>
-        </div>
+        )}
+
+        {activeTab === 'manage' && canManage && (
+          <div className="card" style={{ maxWidth: 640 }}>
+            <h3 style={{ marginTop: 0 }}>Registrar Nueva Lección en PostgreSQL</h3>
+            <form onSubmit={handleCreateLesson} style={{ display: 'grid', gap: 14 }}>
+              <input
+                className="form-input"
+                type="text"
+                placeholder="Título de la lección (ej. Defensa Siciliana)"
+                value={titulo}
+                onChange={(e) => setTitulo(e.target.value)}
+                required
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <select
+                  className="form-input"
+                  value={nivel}
+                  onChange={(e) => setNivel(e.target.value as 'PRINCIPIANTE' | 'INTERMEDIO' | 'AVANZADO')}
+                >
+                  <option value="PRINCIPIANTE">PRINCIPIANTE</option>
+                  <option value="INTERMEDIO">INTERMEDIO</option>
+                  <option value="AVANZADO">AVANZADO</option>
+                </select>
+                <input
+                  className="form-input"
+                  type="text"
+                  placeholder="Categoría (APERTURA, TACTICA, FINAL)"
+                  value={categoria}
+                  onChange={(e) => setCategoria(e.target.value)}
+                />
+              </div>
+              <textarea
+                className="form-input"
+                placeholder="Explicación estratégica y objetivos de la lección..."
+                value={contenido}
+                onChange={(e) => setContenido(e.target.value)}
+                required
+                rows={4}
+              />
+              <input
+                className="form-input"
+                type="text"
+                placeholder="Jugadas separadas por coma (ej. e4, c5, Cf3, d6, d4)"
+                value={jugadasText}
+                onChange={(e) => setJugadasText(e.target.value)}
+              />
+              <button type="submit" className="btn-primary">
+                Guardar lección en base de datos
+              </button>
+            </form>
+          </div>
+        )}
       </main>
     </div>
   );
 }
+
+export default App;
